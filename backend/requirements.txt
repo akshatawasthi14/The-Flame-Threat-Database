@@ -6,3 +6,5 @@ tzdata>=2024.1
 SQLAlchemy>=2.0.30,<2.1
 psycopg[binary]>=3.2,<4
 pgvector>=0.3,<0.5
+PyJWT>=2.9,<3
+pwdlib[argon2]>=0.2,<1
