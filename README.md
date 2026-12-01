@@ -105,6 +105,7 @@ Input reports:
 | ----------------------- | ------------------------------------------------------------------------------- |
 | Pattern alerts          | Four rule-based detectors with configurable thresholds (Section 11)            |
 | Threat heat map         | Leaflet heat layer, severity-weighted points from an aggregated endpoint        |
+| Relationship graph      | `GET /analytics/graph` returns villain/incident nodes and link edges (D3 on the frontend) |
 | Audit trail & clearance | Integer clearance levels enforced in SQL; append-only `audit_logs`              |
 | Smart search            | Hybrid RAG assistant with validated citations (Section 9)                       |
 
@@ -156,7 +157,7 @@ The router is rule-based (regex and keyword patterns for count, date-range and "
 | Backend          | Python 3.11, FastAPI, Pydantic v2, Uvicorn                                   |
 | Database         | PostgreSQL 16, pgvector, SQLAlchemy 2.0 (psycopg 3)                          |
 | Auth             | PyJWT (HS256), Argon2id via pwdlib                                           |
-| RAG              | LangChain (documents, splitters, Groq client), Groq-hosted instruction model |
+| RAG              | Own sentence-aware chunker and RRF fusion, Groq-hosted instruction model called over HTTPS (httpx) |
 | Embeddings       | `all-MiniLM-L6-v2` (384-d, max sequence length 256 tokens)                   |
 | ML               | scikit-learn (RandomForestClassifier, CalibratedClassifierCV), pandas, NumPy, joblib |
 | Hosting          | Vercel (frontend), Render (backend), managed Postgres with pgvector          |
@@ -172,7 +173,7 @@ flame-threat-database/
 ├── .gitignore
 ├── .env.example
 │
-├── frontend/
+├── frontend/                       # (built separately)
 │   ├── index.html
 │   ├── package.json
 │   ├── vite.config.js
@@ -214,6 +215,7 @@ flame-threat-database/
 │   ├── app/
 │   │   ├── main.py                     # FastAPI app, CORS, exception handlers
 │   │   ├── config.py                   # Settings, alert thresholds, retrieval params
+│   │   ├── enums.py                    # Allowed values
 │   │   ├── database.py                 # Engine, session, pgvector registration
 │   │   │
 │   │   ├── auth/
@@ -245,7 +247,10 @@ flame-threat-database/
 │   │   │   └── admin.py
 │   │   │
 │   │   ├── services/
-│   │   │   ├── intelligence.py         # CRUD, linking, state transitions
+│   │   │   ├── intelligence.py         # CRUD, linking, analysis, review
+│   │   │   ├── detectors.py            # Pure alert rules
+│   │   │   ├── state.py                # Review state machine
+│   │   │   ├── geo.py                  # Distance and heat-map grid
 │   │   │   ├── alerts.py               # Rule-based detectors
 │   │   │   ├── statistics.py           # Typed aggregate queries for the assistant
 │   │   │   └── audit.py
@@ -254,25 +259,32 @@ flame-threat-database/
 │   │   │   ├── ingestion.py            # Validate, chunk, embed, upsert
 │   │   │   ├── embeddings.py
 │   │   │   ├── retriever.py            # Vector + FTS + SQL filters, RRF fusion
-│   │   │   ├── assistant.py            # Intent router, generation, citation validation
+│   │   │   ├── chunking.py, fusion.py, router.py, validation.py, llm.py   # Pure steps + LLM client
+│   │   │   ├── assistant.py            # Orchestration
 │   │   │   └── prompts.py
 │   │   │
 │   │   ├── ml/
 │   │   │   ├── features.py
 │   │   │   ├── classifier.py           # Threat level inference
 │   │   │   ├── similarity.py           # Related-incident search
+│   │   │   ├── metrics.py              # Evaluation helpers
 │   │   │   ├── train.py
 │   │   │   └── trained_models/
 │   │   │
 │   │   └── utils/
 │   │       ├── exceptions.py
+│   │       ├── rate_limit.py
+│   │       ├── sql.py
 │   │       └── logging.py
 │   │
 │   ├── scripts/
-│   │   ├── init_db.py                  # CREATE EXTENSION vector, create_all, indexes
+│   │   ├── sql/                        # schema.sql, indexes.sql
+│   │   ├── init_db.py                  # Runs the SQL files
 │   │   ├── seed_db.py
 │   │   ├── ingest_reports.py           # Batch embed and index
-│   │   └── create_admin.py
+│   │   ├── create_admin.py
+│   │   ├── calibrate_similarity.py
+│   │   └── evaluate_retrieval.py
 │   │
 │   └── tests/
 │       ├── conftest.py
@@ -301,7 +313,7 @@ flame-threat-database/
 
 ## 6. Database Design
 
-Tables are created by `scripts/init_db.py` from the SQLAlchemy models (`CREATE EXTENSION vector` followed by `create_all` and index DDL).
+`backend/scripts/sql/schema.sql` and `indexes.sql` are the source of truth; `scripts/init_db.py` runs them and is safe to repeat. The SQLAlchemy models mirror them.
 
 | Table                | Key columns                                                                                                  |
 | -------------------- | ------------------------------------------------------------------------------------------------------------ |
@@ -313,7 +325,9 @@ Tables are created by `scripts/init_db.py` from the SQLAlchemy models (`CREATE E
 | `document_chunks`    | `id`, `report_id` FK, `chunk_index`, `text`, `embedding` vector(384), `tsv` tsvector, `clearance`, `event_time`, `location` |
 | `threat_assessments` | `id`, `incident_id` FK, `suggested_level`, `confidence`, `reason`, `model_version`, `review_status`, `reviewed_by` |
 | `alerts`             | `id`, `type`, `dedupe_key` (unique), `description`, `incident_ids` int[], `status`, `created_at`             |
-| `audit_logs`         | `id`, `user_id`, `action`, `entity_type`, `entity_id`, `timestamp`; append-only (no update/delete route)     |
+| `audit_logs`         | `id`, `user_id`, `action`, `entity_type`, `entity_id`, `timestamp`; append-only (enforced by database triggers) |
+
+Columns added beyond the table above: `users.is_active`; `incidents.location`, `ability_category`, `ability_tags`, `threat_reason`; `clearance` on links, assessments and alerts; `threat_assessments.review_required`. `reports.incident_id` is nullable so a sighting can be recorded against a profile alone.
 
 **Indexes**
 
@@ -368,9 +382,9 @@ Tables are created by `scripts/init_db.py` from the SQLAlchemy models (`CREATE E
 ### Ingestion (on report create)
 
 1. Validate the payload and insert the `reports` row.
-2. Build a LangChain `Document` with metadata: `report_id`, `incident_id`, `location`, `event_time`, `clearance`.
-3. Split with a recursive character splitter at **~200 tokens, 30 overlap**. `all-MiniLM-L6-v2` truncates input at 256 tokens, so larger chunks would silently lose text. Reports under 200 tokens are stored as a single chunk.
-4. Encode with `all-MiniLM-L6-v2` (384-d, L2-normalised), then insert `text`, `embedding`, `tsv = to_tsvector('english', text)` and metadata into `document_chunks`.
+2. Collect chunk metadata: `report_id`, `incident_id`, `location`, `event_time`, `clearance`.
+3. Split on sentence boundaries at **140 words (about 200 tokens), 20 overlap**. `all-MiniLM-L6-v2` truncates input at 256 tokens, so larger chunks would silently lose text. Reports under 200 tokens are stored as a single chunk.
+4. Encode with `all-MiniLM-L6-v2` (384-d, L2-normalised), then insert `text`, `embedding` and metadata into `document_chunks` (`tsv` is a generated column).
 
 ### Hybrid retrieval
 
@@ -378,7 +392,7 @@ Tables are created by `scripts/init_db.py` from the SQLAlchemy models (`CREATE E
 | ----- | ------ |
 | Metadata filter | Date range, location and clearance as SQL predicates, applied before ranking |
 | Vector search | `ORDER BY embedding <=> :query_vec LIMIT 20` (cosine distance, HNSW) |
-| Keyword search | `ts_rank_cd` over `tsv` with `websearch_to_tsquery`, `LIMIT 20` |
+| Keyword search | `ts_rank_cd` over `tsv` with an OR-joined `to_tsquery` of the question's keywords, `LIMIT 20` |
 | Fusion | Reciprocal Rank Fusion, `score = Σ 1 / (60 + rank_i)` across both lists |
 | Selection | Top 8 chunks after fusion; chunks from the same report are merged and deduplicated |
 
@@ -488,7 +502,7 @@ All metrics are computed on the synthetic holdout (Section 12) and recorded in `
 
 ## 14. API Reference
 
-All endpoints except `/auth/login` require `Authorization: Bearer <token>`.
+All endpoints except `/auth/login` and `/health` require `Authorization: Bearer <token>`.
 
 | Method | Endpoint                  | Purpose                                         |
 | ------ | ------------------------- | ----------------------------------------------- |
@@ -503,11 +517,24 @@ All endpoints except `/auth/login` require `Authorization: Bearer <token>`.
 | GET    | `/incidents/{id}/similar` | Top-k similar incidents with scores             |
 | POST   | `/ai/query`               | Assistant question → answer, citations, evidence strength |
 | POST   | `/ai/analyze/{id}`        | Classifier + similarity → `suggested` assessment and links |
-| POST   | `/reviews/{id}/approve`   | `suggested → confirmed`                         |
-| POST   | `/reviews/{id}/reject`    | `suggested → rejected`                          |
+| GET    | `/reviews`                | Pending links and assessments                   |
+| POST   | `/reviews/{kind}/{id}/approve` | `suggested → confirmed` (`kind` = `link` or `assessment`) |
+| POST   | `/reviews/{kind}/{id}/reject`  | `suggested → rejected`                     |
 | GET    | `/alerts`                 | Pattern alerts                                  |
 | GET    | `/analytics`              | Counts by level, status and time window         |
 | GET    | `/analytics/heatmap`      | Weighted grid points                            |
+| GET    | `/analytics/graph`        | Nodes and edges for the relationship graph      |
+| GET    | `/auth/me`                | Current user                                    |
+| GET    | `/incidents/{id}`         | Incident detail                                 |
+| PATCH  | `/incidents/{id}`         | Update incident (raising clearance cascades)    |
+| GET    | `/incidents/{id}/villains`| Links for an incident                           |
+| POST   | `/incidents/{id}/villains`| Manual (confirmed) link                         |
+| GET    | `/reports`, `/reports/{id}` | List and read reports                         |
+| PATCH  | `/alerts/{id}`            | Acknowledge or dismiss                          |
+| GET/POST | `/admin/users`          | List and create users (admin)                   |
+| PATCH  | `/admin/users/{id}`       | Change role, clearance, active flag (admin)     |
+| GET    | `/admin/audit-logs`       | Audit trail (admin)                             |
+| GET    | `/health`                 | Liveness and database check                     |
 
 **`POST /ai/query`**
 
@@ -556,7 +583,11 @@ JWT_EXPIRE_MINUTES=60
 GROQ_API_KEY=your_groq_api_key
 LLM_MODEL=a_model_available_on_your_groq_account
 EMBEDDING_MODEL=sentence-transformers/all-MiniLM-L6-v2
+EMBEDDING_BACKEND=model              # hash = test stand-in only
 FRONTEND_ORIGIN=http://localhost:5173
+APP_ENV=development
+ALERT_TIMEZONE=America/New_York
+TEST_DATABASE_URL=postgresql+psycopg://user:password@host:5432/flame_test   # erased by tests
 ```
 
 ```bash
@@ -565,6 +596,7 @@ python ../data/generate_dataset.py   # synthetic data
 python scripts/seed_db.py            # load into PostgreSQL
 python scripts/ingest_reports.py     # chunk, embed, index
 python -m app.ml.train               # fit, calibrate, save classifier
+python scripts/calibrate_similarity.py
 python scripts/create_admin.py       # first administrator
 
 uvicorn app.main:app --reload
@@ -590,11 +622,11 @@ Frontend: `http://localhost:5173`
 | Component | Platform                       | Configuration                                                             |
 | --------- | ------------------------------ | ------------------------------------------------------------------------- |
 | Frontend  | Vercel                         | Root `frontend`; env `VITE_API_URL`                                       |
-| Backend   | Render web service             | Root `backend`; start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`; all backend env vars set in the dashboard |
+| Backend   | Render web service             | Root `backend`; start `uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'`; all backend env vars set in the dashboard |
 | Database  | Managed Postgres with pgvector | Run `init_db.py`, `seed_db.py`, `ingest_reports.py` once against it       |
 
 - Set `FRONTEND_ORIGIN` to the deployed frontend URL for CORS.
-- Commit the trained model artifacts, or run `python -m app.ml.train` during the build.
+- Run `python -m app.ml.train` during the build (model files are not committed). Set `APP_ENV=production`.
 - The embedding model loads once at startup. If the host's memory limit is too small for PyTorch, swap the loader for an ONNX runtime build of the same model; the 384-d vectors stay compatible with the existing index.
 
 ---
@@ -623,6 +655,9 @@ cd backend && pytest
 - `all-MiniLM-L6-v2` is a general-purpose English model with a 256-token input limit, and it has no domain tuning.
 - LLM output remains non-deterministic across model versions; citation validation bounds the failure mode but does not guarantee correct reasoning.
 - Free hosting tiers cold-start after idle periods.
+- Rate limits are held in memory, so they are per process. Behind a proxy the client IP comes from forwarded headers, which a client can influence; the per-email limit still applies.
+- Reports cannot be edited or deleted through the API, and there is no token revocation list (disabling a user blocks them immediately).
+- Alerts that merge incidents of different clearance take the highest, so lower-clearance users lose sight of that alert.
 
 ---
 

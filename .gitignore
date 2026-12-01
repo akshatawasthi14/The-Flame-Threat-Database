@@ -1,0 +1,20 @@
+# secrets
+.env
+*.env.local
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
+# model artifacts are rebuilt with `python -m app.ml.train`
+backend/app/ml/trained_models/*.joblib
+backend/app/ml/trained_models/*.json
+# node
+node_modules/
+dist/
+# editor / OS
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
