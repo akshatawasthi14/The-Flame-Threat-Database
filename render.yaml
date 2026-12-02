@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: flame-threat-api
+    runtime: python
+    plan: free
+    buildCommand: cd backend && python -m pip install -r requirements.txt && python -m app.ml.train --metrics /tmp/flame-threat-metrics.json
+    startCommand: cd backend && python -m scripts.init_db && exec python -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT"
+    healthCheckPath: /readyz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.14.7
+      - key: APP_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-20b
