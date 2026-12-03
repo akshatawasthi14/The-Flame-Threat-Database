@@ -1,0 +1,338 @@
+[
+  {
+    "key": "V01",
+    "name": "Flux Warden",
+    "aliases": [
+      "Needle Tide"
+    ],
+    "abilities": [
+      "electromagnetic",
+      "compass needles swung sideways",
+      "metal fixtures vibrated in unison"
+    ],
+    "affiliations": [
+      "Fictional dossier group 1"
+    ],
+    "characteristics": "Archived observations associate this profile with power disruption.",
+    "last_location": "Baxter Research Annex",
+    "status": "active"
+  },
+  {
+    "key": "V02",
+    "name": "Glass Choir",
+    "aliases": [
+      "Resonant Pane"
+    ],
+    "abilities": [
+      "acoustic",
+      "glass panes rang at the same pitch",
+      "a narrow hum preceded cracks"
+    ],
+    "affiliations": [
+      "Fictional dossier group 2"
+    ],
+    "characteristics": "Archived observations associate this profile with structural disturbance.",
+    "last_location": "Union Transit Hall",
+    "status": "active"
+  },
+  {
+    "key": "V03",
+    "name": "Cinder Cartographer",
+    "aliases": [
+      "Amber Grid"
+    ],
+    "abilities": [
+      "thermal",
+      "parallel heat bands appeared on walls",
+      "dry air warmed in narrow lanes"
+    ],
+    "affiliations": [
+      "Fictional dossier group 3"
+    ],
+    "characteristics": "Archived observations associate this profile with temperature shift.",
+    "last_location": "Pier 42 Terminal",
+    "status": "active"
+  },
+  {
+    "key": "V04",
+    "name": "Null Atlas",
+    "aliases": [
+      "Lightweight Hour"
+    ],
+    "abilities": [
+      "gravitational",
+      "crates briefly lifted off the ground",
+      "loose objects floated above the floor"
+    ],
+    "affiliations": [
+      "Fictional dossier group 4"
+    ],
+    "characteristics": "Archived observations associate this profile with movement anomaly.",
+    "last_location": "West Canal Depot",
+    "status": "active"
+  },
+  {
+    "key": "V05",
+    "name": "Prism Registrar",
+    "aliases": [
+      "Split Lens"
+    ],
+    "abilities": [
+      "optical",
+      "light divided into narrow colored planes",
+      "several projected images overlapped"
+    ],
+    "affiliations": [
+      "Fictional dossier group 5"
+    ],
+    "characteristics": "Archived observations associate this profile with visibility disturbance.",
+    "last_location": "Central Survey Lab",
+    "status": "active"
+  },
+  {
+    "key": "V06",
+    "name": "Frost Ledger",
+    "aliases": [
+      "Rim Frost"
+    ],
+    "abilities": [
+      "cryogenic",
+      "ice formed in thin concentric bands",
+      "rapid local cooling left patterned frost"
+    ],
+    "affiliations": [
+      "Fictional dossier group 6"
+    ],
+    "characteristics": "Archived observations associate this profile with temperature shift.",
+    "last_location": "North Market Hall",
+    "status": "active"
+  },
+  {
+    "key": "V07",
+    "name": "Circuit Lark",
+    "aliases": [
+      "Three-Tone"
+    ],
+    "abilities": [
+      "signal",
+      "radio transmissions cut out in sets of three",
+      "receivers repeated a stepped tone"
+    ],
+    "affiliations": [
+      "Fictional dossier group 7"
+    ],
+    "characteristics": "Archived observations associate this profile with signal interference.",
+    "last_location": "Harbor Relay Hub",
+    "status": "active"
+  },
+  {
+    "key": "V08",
+    "name": "Mote Assembly",
+    "aliases": [
+      "Arc Trace"
+    ],
+    "abilities": [
+      "kinetic",
+      "small objects moved in synchronized arcs",
+      "debris traced repeating curves"
+    ],
+    "affiliations": [
+      "Fictional dossier group 8"
+    ],
+    "characteristics": "Archived observations associate this profile with movement anomaly.",
+    "last_location": "East Storage Yard",
+    "status": "active"
+  },
+  {
+    "key": "V09",
+    "name": "Slate Envoy",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "visual decoys"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V10",
+    "name": "Kite Broker",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "localized noise"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V11",
+    "name": "Murmur Vale",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "sensor masking"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V12",
+    "name": "Perihelion Clerk",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "small object displacement"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V13",
+    "name": "Copper Hush",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "visual decoys"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V14",
+    "name": "Gale Archivist",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "localized noise"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V15",
+    "name": "Velvet Cairn",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "sensor masking"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V16",
+    "name": "Tessera Scout",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "small object displacement"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V17",
+    "name": "Lumen Pilot",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "visual decoys"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V18",
+    "name": "Indigo Surveyor",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "localized noise"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V19",
+    "name": "Drift Cartel",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "sensor masking"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V20",
+    "name": "Gossamer Band",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "small object displacement"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V21",
+    "name": "Ash Correspondent",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "visual decoys"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V22",
+    "name": "Sable Reader",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "localized noise"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  },
+  {
+    "key": "V23",
+    "name": "Shale Visitor",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "sensor masking"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "inactive"
+  },
+  {
+    "key": "V24",
+    "name": "Reed Cipher",
+    "aliases": [],
+    "affiliations": [],
+    "abilities": [
+      "small object displacement"
+    ],
+    "characteristics": "Sparse fictional dossier based on unverified observations.",
+    "last_location": null,
+    "status": "unknown"
+  }
+]
