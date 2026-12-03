@@ -1,42 +1,25 @@
-import hashlib
 import json
-import os
-import re
-from collections import OrderedDict
-from threading import Lock
-from time import monotonic
 
-from dotenv import load_dotenv
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.config import ENV_FILE
+from app.config import groq_settings
 from app.models.report import Report
-from app.rag.llm import RankedIncident, rank_incidents
-from app.rag.retriever import candidates_for_report
+from app.rag.llm import rank_incidents
+from app.rag.reranker import INVESTIGATOR_WEIGHTS, rerank_incidents
+from app.rag.retriever import keyword_candidates
+from app.rag.text import cloud_text
 from app.schemas.incident import Match, ReportMatches
-
-CACHE_TTL_SECONDS = 600
-CACHE_LIMIT = 128
-_cache: OrderedDict[str, tuple[float, tuple[RankedIncident, ...]]] = OrderedDict()
-_cache_lock = Lock()
-_contact = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?<!\w)(?:\+\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]?\d{3}[ .-]?\d{4}(?!\w)")
-
-
-def cloud_text(value: str | None, max_chars: int) -> str | None:
-    if value is None:
-        return None
-    return " ".join(_contact.sub("[contact removed]", value).split())[:max_chars]
 
 
 def find_matches(session: Session, report: Report, limit: int) -> ReportMatches:
-    candidates = candidates_for_report(session, report)
+    candidates, scores = keyword_candidates(session, report.account, report.location, report.observed_at)
     if not candidates:
         return ReportMatches(report_id=report.id, candidate_count=0, matches=[])
+    candidate_count = len(candidates)
+    candidates = rerank_incidents(candidates, scores, report.location, report.observed_at, INVESTIGATOR_WEIGHTS)
 
-    load_dotenv(ENV_FILE)
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    model = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b"
+    model, api_key = groq_settings()
     if not api_key:
         raise HTTPException(503, "Similarity search needs GROQ_API_KEY. You can still create or attach an incident.")
 
@@ -58,35 +41,21 @@ def find_matches(session: Session, report: Report, limit: int) -> ReportMatches:
             for item in candidates
         ],
     }, default=str, ensure_ascii=False)
-    key = hashlib.sha256(f"{model}:{report.id}:{payload}".encode()).hexdigest()
+    report_id = report.id
     # Keep loaded values and return the database connection before cloud I/O.
     session.expunge_all()
     session.rollback()
-    with _cache_lock:
-        cached = _cache.get(key)
-        if cached and cached[0] > monotonic():
-            _cache.move_to_end(key)
-            ranking = cached[1]
-        else:
-            ranking = None
-    if ranking is None:
-        seen = set()
-        valid = []
-        for item in rank_incidents(model, api_key, payload).matches:
-            reason = item.reason.strip()
-            if item.incident_id in by_id and item.incident_id not in seen and reason:
-                seen.add(item.incident_id)
-                valid.append(item.model_copy(update={"reason": reason[:500]}))
-        ranking = tuple(valid)
-        with _cache_lock:
-            _cache[key] = (monotonic() + CACHE_TTL_SECONDS, ranking)
-            _cache.move_to_end(key)
-            if len(_cache) > CACHE_LIMIT:
-                _cache.popitem(last=False)
+    ranking = []
+    seen = set()
+    for item in rank_incidents(model, api_key, payload).matches:
+        reason = item.reason.strip()
+        if item.incident_id in by_id and item.incident_id not in seen and reason:
+            seen.add(item.incident_id)
+            ranking.append(item.model_copy(update={"reason": reason[:500]}))
 
     return ReportMatches(
-        report_id=report.id,
-        candidate_count=len(candidates),
+        report_id=report_id,
+        candidate_count=candidate_count,
         matches=[
             Match(
                 **item.model_dump(),
