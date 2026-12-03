@@ -9,6 +9,18 @@ from sqlalchemy import URL, make_url
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
 
 
+def groq_settings() -> tuple[str, str]:
+    load_dotenv(ENV_FILE)
+    model = os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-20b"
+    return model, os.getenv("GROQ_API_KEY", "").strip()
+
+
+def gemini_settings() -> tuple[str, str]:
+    load_dotenv(ENV_FILE)
+    model = os.getenv("GEMINI_EMBEDDING_MODEL", "").strip() or "gemini-embedding-2"
+    return model, os.getenv("GEMINI_API_KEY", "").strip()
+
+
 def postgres_url(dsn: str) -> URL:
     url = make_url(dsn)
     if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"}:
