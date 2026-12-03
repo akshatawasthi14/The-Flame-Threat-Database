@@ -1,0 +1,14 @@
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+SQLAlchemy>=2,<3
+psycopg[binary]>=3.2,<4
+python-dotenv>=1,<2
+argon2-cffi>=23.1,<26
+PyJWT>=2.10,<3
+langchain-groq>=1,<2
+google-genai>=3.7,<4
+pgvector>=0.5,<1
+scikit-learn>=1.7,<2
+pandas>=2.2,<4
+numpy>=1.26,<3
+joblib>=1.4,<2
