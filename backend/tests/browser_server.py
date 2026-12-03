@@ -1,4 +1,4 @@
-"""Run the browser test API on loopback with isolated data and stubbed Groq."""
+"""Run the browser test API on loopback with controlled Gemini and Groq responses."""
 import json
 import os
 import sys
@@ -16,13 +16,19 @@ from app.models.link import IncidentVillain
 from app.models.report import Report
 from app.models.user import User
 from app.models.villain import Villain
-from app.rag import assistant, linking
+from app.rag import assistant, embeddings, linking
 from app.rag.linking import LinkingRanking
 from app.rag.llm import IncidentRanking
+from scripts.backfill_embeddings import backfill
 from scripts.init_db import migrate
 from tests.test_reporter import test_database
 
 PASSWORD = "Browser test password only"
+EMBEDDING_MODEL = "gemini-embedding-2"
+
+
+def test_embedding(_model, _key, _text):
+    return [1.0] + [0.0] * (embeddings.DIMENSIONS - 1)
 
 
 def fixture(engine):
@@ -50,6 +56,8 @@ def fixture(engine):
             evidence_report_ids=[report.id],
         ))
         db.commit()
+        if engine.dialect.name == "postgresql":
+            backfill(db, EMBEDDING_MODEL, "test-double-only")
 
 
 def compare_report(_model, _key, payload):
@@ -83,8 +91,12 @@ if __name__ == "__main__":
     os.environ["APP_ENV"] = "development"
     os.environ["JWT_SECRET"] = os.urandom(32).hex()
     os.environ["GROQ_API_KEY"] = "test-double-only"
+    os.environ["GEMINI_API_KEY"] = "test-double-only"
+    os.environ["GEMINI_EMBEDDING_MODEL"] = EMBEDDING_MODEL
     os.environ["FRONTEND_ORIGINS"] = origin
     assistant.rank_incidents = compare_report
+    embeddings.generate_embedding = test_embedding
+    linking.generate_embedding = test_embedding
     linking.rank_links = compare_links
     with test_database(single_connection=True) as engine:
         if engine.dialect.name == "postgresql":

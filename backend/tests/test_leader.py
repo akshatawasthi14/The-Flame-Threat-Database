@@ -26,7 +26,7 @@ def at(day):
 
 class LeaderWorkflowTest(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48})
+        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48, "GEMINI_API_KEY": ""})
         env.start()
         self.addCleanup(env.stop)
         token_settings.cache_clear()

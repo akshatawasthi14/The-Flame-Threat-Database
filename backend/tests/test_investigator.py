@@ -3,6 +3,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,9 +14,12 @@ from app.auth.security import hash_password
 from app.config import token_settings
 from app.enums import Role
 from app.models.incident import Incident
+from app.models.report import Report
 from app.models.user import User
-from app.rag.assistant import _cache
+from app.rag.assistant import find_matches
+from app.rag.embeddings import EmbeddingError
 from app.rag.llm import IncidentRanking
+from app.rag.retriever import keyword_candidates, search_terms
 from scripts.init_db import MIGRATIONS, migrate
 from tests.test_reporter import api_client, test_database
 
@@ -24,13 +28,53 @@ PASSWORD = "Fictional test password"
 
 class InvestigatorWorkflowTest(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48, "JWT_TTL_MINUTES": "60",
+        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48, "JWT_TTL_MINUTES": "60", "GEMINI_API_KEY": "",
                                       "GROQ_API_KEY": "fixture-key", "GROQ_MODEL": "openai/gpt-oss-20b"})
         env.start()
         self.addCleanup(env.stop)
         token_settings.cache_clear()
-        _cache.clear()
         self.addCleanup(token_settings.cache_clear)
+
+    def test_shortlist_scores_small_archive_and_limits_model_context(self):
+        now = datetime(2026, 12, 1, 15, tzinfo=timezone.utc)
+        with test_database() as engine:
+            if engine.dialect.name == "postgresql":
+                migrate(engine)
+            with Session(engine) as session:
+                staff = User(username="shortlist_staff", password_hash="unused", role=Role.INVESTIGATOR.value)
+                session.add(staff)
+                session.flush()
+                old = Incident(summary="EMP and ice", description="Observed gas", location="Queens",
+                               observed_at=now - timedelta(days=2), created_by=staff.id)
+                context = Incident(summary="Flickering lights", location="  BROOKLYN ", observed_at=now,
+                                   created_by=staff.id)
+                place_only = Incident(summary="Unexplained event", location="Brooklyn", created_by=staff.id)
+                time_only = Incident(summary="Light faded", location="Queens", observed_at=now,
+                                     created_by=staff.id)
+                report = Report(account="The EMP released ice and gas", location="Brooklyn", observed_at=now,
+                                reporter_id=staff.id)
+                session.add_all([old, context, place_only, time_only, report])
+                session.flush()
+                self.assertEqual(search_terms(report.account), ["emp", "released", "ice", "gas"])
+                small, scores = keyword_candidates(session, report.account, report.location, now)
+                self.assertEqual([row.id for row in small], [old.id, context.id, time_only.id, place_only.id])
+                self.assertEqual(scores[old.id], 1.0)
+                self.assertAlmostEqual(scores[context.id], 0.0)
+
+                for i in range(30):
+                    session.add(Incident(summary=f"Unrelated record {i}", created_by=staff.id))
+                session.commit()
+                pool, _ = keyword_candidates(session, report.account, report.location, now)
+                self.assertEqual(len({row.id for row in pool}), 24)
+                self.assertIn(old.id, [row.id for row in pool])
+                self.assertIn(context.id, [row.id for row in pool])
+                with patch("app.rag.assistant.rank_incidents", return_value=IncidentRanking(matches=[])) as ranker:
+                    result = find_matches(session, report, 5)
+                sent_ids = [row["incident_id"] for row in json.loads(ranker.call_args.args[2])["candidates"]]
+                self.assertEqual(result.candidate_count, 24)
+                self.assertEqual(len(sent_ids), 10)
+                self.assertEqual(sent_ids[0], context.id)
+                self.assertIn(old.id, sent_ids)
 
     def sign_in(self, client, username):
         response = client.post("/auth/login", json={"username": username, "password": PASSWORD})
@@ -71,9 +115,10 @@ class InvestigatorWorkflowTest(unittest.TestCase):
                 self.assertEqual(client.post(first + "/matches", headers=staff).json()["matches"], [])
                 ranker.assert_not_called()
 
-                created = client.post(first + "/incident", headers=staff, json={
-                    "summary": "Power outage.", "description": "The east wing lost power.",
-                })
+                with patch("app.rag.embeddings.generate_embedding", side_effect=EmbeddingError(504, "Test timeout")):
+                    created = client.post(first + "/incident", headers=staff, json={
+                        "summary": "Power outage.", "description": "The east wing lost power.",
+                    })
                 self.assertEqual(created.status_code, 201, created.text)
                 incident = created.json()
                 self.assertEqual(incident["observed_at"][:16], "2026-12-01T14:30")
@@ -111,7 +156,7 @@ class InvestigatorWorkflowTest(unittest.TestCase):
                 self.assertNotIn("reporter_id", payload)
                 self.assertEqual(len(json.loads(payload)["candidates"]), 2)
                 self.assertEqual(client.post(new + "/matches", headers=staff).json(), result.json())
-                self.assertEqual(ranker.call_count, 1)
+                self.assertEqual(ranker.call_count, 2)
                 self.assertIsNone(client.get(new, headers=staff).json()["incident_id"])
 
                 with Session(engine) as session:
@@ -119,7 +164,7 @@ class InvestigatorWorkflowTest(unittest.TestCase):
                     session.commit()
                 ranker.return_value = IncidentRanking(matches=[])
                 self.assertEqual(client.post(new + "/matches", headers=staff).json()["matches"], [])
-                self.assertEqual(ranker.call_count, 2)
+                self.assertEqual(ranker.call_count, 3)
 
                 attached = client.put(new + "/incident", headers=staff, json={"incident_id": first_incident_id})
                 self.assertEqual(attached.status_code, 200, attached.text)
@@ -190,9 +235,11 @@ class InvestigatorWorkflowTest(unittest.TestCase):
                 path = f"/investigator/reports/{report_id}"
                 self.assertEqual(client.get(f"/reports/{report_id}", headers=reporter).json()["account"],
                                  "  A transformer burst outside.  ")
-                self.assertEqual(client.post(path + "/matches", headers=staff).status_code, 200)
+                matches = client.post(path + "/matches", headers=staff)
+                self.assertEqual(matches.status_code, 200)
+                self.assertEqual(matches.json()["candidate_count"], 24)
                 shortlist = json.loads(ranker.call_args.args[2])["candidates"]
-                self.assertEqual(len(shortlist), 24)
+                self.assertEqual(len(shortlist), 10)
                 self.assertIn(old_id, {candidate["incident_id"] for candidate in shortlist})
                 self.assertEqual(client.put(path + "/incident", headers=staff,
                                             json={"incident_id": old_id}).status_code, 200)

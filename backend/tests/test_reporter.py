@@ -50,7 +50,7 @@ def test_database(*, single_connection=False):
     def use_test_schema(connection, _record):
         connection.autocommit = True
         try:
-            connection.execute(f'SET search_path TO "{schema}"')
+            connection.execute(f'SET search_path TO "{schema}", public')
         finally:
             connection.autocommit = False
 

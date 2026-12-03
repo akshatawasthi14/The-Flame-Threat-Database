@@ -1,8 +1,9 @@
+import json
 import os
 import shutil
 import tempfile
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +18,9 @@ from app.models.link import IncidentVillain
 from app.models.report import Report
 from app.models.user import User
 from app.models.villain import Villain
-from app.rag.linking import LinkingRanking
+from app.rag.embeddings import DIMENSIONS, TEXT_VERSION, IncidentEmbedding
+from app.rag.linking import LinkingRanking, suggest_links
+from app.rag.retriever import semantic_candidates
 from scripts.init_db import MIGRATIONS, migrate
 from scripts.seed_db import seed
 from tests.test_reporter import api_client, test_database
@@ -41,7 +44,8 @@ def ranking(incident_id, villain_id, history):
 
 class AnalystWorkflowTest(unittest.TestCase):
     def setUp(self):
-        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48, "GROQ_API_KEY": "mock-only"})
+        env = patch.dict(os.environ, {"JWT_SECRET": "x" * 48, "GROQ_API_KEY": "mock-only", "GEMINI_API_KEY": "",
+                                      "GEMINI_EMBEDDING_MODEL": "gemini-embedding-2"})
         env.start()
         self.addCleanup(env.stop)
         token_settings.cache_clear()
@@ -62,6 +66,91 @@ class AnalystWorkflowTest(unittest.TestCase):
                     counts = [session.scalar(select(func.count()).select_from(model))
                               for model in (Villain, Incident, Report, IncidentVillain)]
                     self.assertEqual(counts, [24, 192, 288, 120])
+
+    @unittest.skipUnless(os.getenv("FLAME_TEST_POSTGRES") == "1", "requires PostgreSQL with pgvector")
+    def test_semantic_pool_and_top_ten_evidence(self):
+        model = "gemini-embedding-2"
+        now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+        query_vector = [1.0, 0.0] + [0.0] * (DIMENSIONS - 2)
+        similar_vector = [0.6, 0.8] + query_vector[2:]
+        with test_database() as engine, Session(engine) as session:
+            migrate(engine)
+            staff = User(username="semantic_staff", role="investigator", password_hash="unused")
+            first = Villain(name="Gravity Shaper", characteristics="Archive match", abilities=[], aliases=[],
+                            affiliations=[], status="active")
+            pruned = Villain(name="Transit Shade", characteristics="Archive match", abilities=[], aliases=[],
+                             affiliations=[], status="active")
+            session.add_all([staff, first, pruned])
+            session.flush()
+            staff_id, first_id, pruned_id = staff.id, first.id, pruned.id
+
+            def archive(summary, place, observed, vector=None, model_name=model):
+                case = Incident(summary=summary, created_by=staff_id, location=place, observed_at=observed,
+                                linking_status="linked", link_reviewed_revision=1)
+                session.add(case)
+                session.flush()
+                if vector is not None:
+                    session.add(IncidentEmbedding(incident_id=case.id, model_name=model_name,
+                                                  text_version=TEXT_VERSION, embedding=vector))
+                return case.id
+
+            earlier = now - timedelta(days=45)
+            match_id = archive("Gravitational forces caused automobiles to levitate", "Queens", earlier, query_vector)
+            excluded_id = archive("Nearby echo with unknown cause", "Brooklyn", now)
+            for index in range(11):
+                archive(f"Other signatures {index}", "Manhattan", earlier, similar_vector)
+            for index in range(25):
+                archive(f"Recent record {index}", None, None)
+            time_id = archive("Observed flashing lights", "Queens", now)
+            wrong_model_id = archive("Noisy passage", "Brooklyn", earlier, query_vector, model_name="different-model")
+            selected = archive("Vehicles floated above the ground", "Brooklyn", now, query_vector)
+            for case_id, villain_id, status in ((match_id, first_id, "confirmed"),
+                                               (excluded_id, pruned_id, "confirmed"),
+                                               (selected, pruned_id, "rejected")):
+                session.add(IncidentVillain(
+                    incident_id=case_id, villain_id=villain_id, evidence_revision=1, status=status,
+                    source="synthetic", reason="Historical fixture", evidence_incident_ids=[], evidence_report_ids=[],
+                ))
+            session.commit()
+
+            pool, scores = semantic_candidates(session, query_vector, model, "Brooklyn", now, exclude_id=selected)
+            ids = [case.id for case in pool]
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertEqual(len(ids), 24)
+            self.assertEqual(ids[0], match_id)
+            self.assertAlmostEqual(scores[match_id], 1)
+            self.assertIn(excluded_id, ids)
+            self.assertIn(time_id, ids)
+            self.assertIn(wrong_model_id, ids)
+            self.assertNotIn(wrong_model_id, scores)
+            self.assertNotIn(excluded_id, scores)
+            self.assertNotIn(selected, ids)
+
+            def model_output(_model, _key, body):
+                self.assertFalse(session.in_transaction())
+                payload = json.loads(body)
+                sent = [row["incident_id"] for row in payload["historical_incidents"]]
+                self.assertEqual(len(sent), 10)
+                self.assertEqual(sent[0], match_id)
+                self.assertNotIn(excluded_id, sent)
+                self.assertIn(pruned_id, [row["villain_id"] for row in payload["villain_dossiers"]])
+                return ranking(selected, pruned_id, [match_id, excluded_id, match_id])
+
+            def query_embedding(_model, _key, text):
+                self.assertFalse(session.in_transaction())
+                self.assertIn("Vehicles floated", text)
+                self.assertNotIn("Brooklyn", text)
+                return query_vector
+
+            with patch("app.rag.linking.generate_embedding", side_effect=query_embedding) as embedding, \
+                    patch("app.rag.linking.rank_links", side_effect=model_output):
+                result = suggest_links(session, selected, 1)
+            embedding.assert_called_once()
+            self.assertEqual([row.incident_id for row in result.related_incidents], [match_id])
+            self.assertEqual([link.villain.id for link in result.links], [first_id])
+            self.assertEqual(result.links[0].evidence_incident_ids, [match_id])
+            saved = session.scalars(select(IncidentVillain).where(IncidentVillain.incident_id == selected)).all()
+            self.assertEqual({link.villain_id: link.status for link in saved}, {first_id: "suggested", pruned_id: "rejected"})
 
     def test_workflow_and_stale_evidence(self):
         with test_database() as engine:
@@ -178,6 +267,8 @@ class AnalystWorkflowTest(unittest.TestCase):
                                        json={"decision": "confirmed", "reason": "Verified the historical reports."})
                 self.assertEqual(verified.status_code, 200, verified.text)
                 self.assertEqual(verified.json()["status"], ReviewStatus.CONFIRMED.value)
+                after_confirmation = client.post(base + "/link-suggestions", headers=analyst, json={"evidence_revision": 2})
+                self.assertEqual(after_confirmation.json()["links"], [])
 
     @unittest.skipUnless(os.getenv("FLAME_TEST_POSTGRES") == "1", "requires PostgreSQL")
     def test_upgrade_from_phase_two(self):
