@@ -21,6 +21,13 @@ CREATE DATABASE flame_threat OWNER flame_app;
 
 If your local database or application role already exists, enter its settings in the next step. PostgreSQL must be running and accepting connections.
 
+Install pgvector for your PostgreSQL server version. On Windows, follow the PostgreSQL version-specific build instructions and install the extension files as an administrator. Then connect to the existing `flame_threat` database as `postgres` and enable it once before running app migrations. [pgvector Windows installation](https://github.com/pgvector/pgvector#windows)
+
+```sql
+\connect flame_threat postgres
+CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
+```
+
 ## Set up and run the backend
 
 In PowerShell, change to the project root. Use `py -3` or an installed Python interpreter path if your `python` command points to the Windows Store.
@@ -29,7 +36,7 @@ In PowerShell, change to the project root. Use `py -3` or an installed Python in
 Set-Location backend
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-Copy-Item .env.example .env
+if (-not (Test-Path -LiteralPath '.env')) { Copy-Item -LiteralPath '.env.example' -Destination '.env' }
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
@@ -58,7 +65,7 @@ Open `backend/.env`. Set `PGPASSWORD` to your local application-role password an
 
 ## Run automated checks
 
-Run these from `backend/`. The default test uses temporary SQLite. The PostgreSQL option applies the real migrations in a temporary schema that it creates and removes. Use a local development database where the application role can create schemas.
+Run these from `backend/`. The default test uses temporary SQLite. The PostgreSQL option requires pgvector and applies the real migrations in a temporary schema that it creates and removes. Use a local development database with the extension enabled and where the application role can create schemas.
 
 ```powershell
 .\.venv\Scripts\python.exe -m app.ml.train
@@ -68,7 +75,7 @@ $env:FLAME_TEST_POSTGRES = '1'
 Remove-Item Env:FLAME_TEST_POSTGRES
 ```
 
-The PostgreSQL suite checks upgrades from the reporter and investigator schemas, including preservation of existing assignments and original report text. The ranking tests use mocked Groq responses, so running them requires no API key.
+The PostgreSQL suite checks upgrades, preservation of original reports, real pgvector cosine retrieval, embedding invalidation, and analyst evidence verification. Gemini and Groq responses are controlled in the automated tests. For an investigator retrieval check on the supplied fictional archive, run `python -m tests.evaluate_retrieval` with `FLAME_TEST_POSTGRES=1`. It reports recall and mean reciprocal rank for the first-stage pool and the reranked top ten. The default SQLite mode uses its substring approximation.
 
 ## Run the investigator workspace
 
@@ -103,7 +110,7 @@ Vite proxies local browser calls to FastAPI. In the hosted split deployment, set
 | `PUT /investigator/reports/{report_id}/incident` | Assign the report to the supplied `incident_id`. Repeating the same assignment is safe. A different existing assignment returns HTTP 409. |
 | `GET /investigator/incidents/{incident_id}` | Incident metadata, investigator summary, and separately preserved reports. |
 
-Ranking compares up to 24 candidates. PostgreSQL combines full-text matches, location and time matches, and recent incidents for larger databases. The server checks all model IDs against the shortlist and loads the displayed details from PostgreSQL. Repeated searches against unchanged inputs can reuse a result for up to ten minutes per backend process. When no incidents exist, the endpoint returns an empty list without contacting Groq. The app limits free-text excerpts and redacts common email and phone patterns before sending candidate context. Use fictional or otherwise approved text for the demo.
+PostgreSQL combines full-text matches, place or time matches, and recent incidents into up to 24 unique candidates. The reranker weighs keyword relevance at 40%, place at 35%, and time at 25%, then sends up to 10 candidates to Groq. `candidate_count` reports the first-stage pool size. Each nonempty search calls Groq independently. The backend checks returned IDs against the candidates actually sent, and displayed incident details come from PostgreSQL. Common email and phone patterns are redacted and excerpts are limited before the model call.
 
 ## Run the analyst workspace
 
@@ -127,7 +134,17 @@ The classifier uses a 200-tree balanced Random Forest, one-hot categorical encod
 
 ### Villain linking
 
-Use **Find related incidents and villains** to compare the current case with a PostgreSQL shortlist. Groq semantically ranks archived incidents and plausible villain dossiers. The server validates candidate IDs and counts corroboration only from confirmed links on distinct retrieved cases. Stored suggestions show the witness reports and historical incident IDs used as evidence. Confirm or reject a suggestion with a reason. This uses the existing Groq configuration and PostgreSQL retrieval. The threat classifier runs locally with no Groq key.
+Use **Find related incidents and villains** to search the archive for similar effects, mechanisms, or abilities. Gemini generates a 768-dimensional query vector from the selected incident's redacted summary and description. PostgreSQL uses pgvector cosine distance to retrieve up to 20 semantic matches and fills a pool of up to 24 using place or time and recent records. Reranking weighs semantic similarity at 80%, place at 10%, and time at 10%. Groq sees up to 10 historical cases and the relevant villain profiles. Only validated historical IDs with current confirmed links can support villain suggestions. An analyst confirms or rejects those suggestions. The threat classifier runs locally.
+
+### Backfill incident embeddings
+
+Set `GEMINI_API_KEY` in the backend's local `.env` or process environment. `GEMINI_EMBEDDING_MODEL` defaults to `gemini-embedding-2`. Apply the database migrations before backfilling. Run this from `backend/` after seeding or importing incidents.
+
+```powershell
+.\.venv\Scripts\python.exe -m scripts.backfill_embeddings
+```
+
+You can rerun this command after an interruption or provider failure. It skips current vectors for the configured model and text format. Creating an incident commits the incident first and then attempts to index its text. If indexing fails, the saved incident and its reports stay available for manual work. An incident text edit invalidates its vector. Run the backfill to index edited text or regenerate embeddings for a different model. When the archive has no usable vectors, analyst suggestions use location, time, and recency until backfill completes.
 
 The archive supplies 24 original fictional villain profiles, 192 incidents, 288 original reports, and 120 confirmed historical links. The seed command can be rerun. To reproduce the supplied fixtures, run `python ../data/generate_dataset.py` from `backend/`, then retrain and seed a fresh development database.
 
@@ -143,7 +160,7 @@ The archive supplies 24 original fictional villain profiles, 192 incidents, 288 
 
 ## Complete local setup
 
-First follow [Set up PostgreSQL](#set-up-postgresql) and [Set up and run the backend](#set-up-and-run-the-backend) through filling in `backend/.env`. Then run these commands from `backend/`. The migration command applies all five schema versions in order. The seed command loads the fictional archive. The training command builds the local classifier from the supplied fixtures.
+First follow [Set up PostgreSQL](#set-up-postgresql) and [Set up and run the backend](#set-up-and-run-the-backend) through filling in `backend/.env`. Then run these commands from `backend/`. The migration command applies all six schema versions in order. The seed command loads the fictional archive. Run the embedding backfill to enable semantic retrieval on the archive. The training command builds the local classifier from the supplied fixtures.
 
 ```powershell
 .\.venv\Scripts\python.exe -m scripts.init_db
@@ -160,7 +177,7 @@ In a second terminal, run `npm.cmd ci` and `npm.cmd run dev` from `frontend/`. F
 3. Sign in as an analyst and approve a classification. Confirm a villain suggestion, or record **Villain unknown** or **Unlinked** with a reason. The case becomes **Analyst reviewed** when both decisions are current.
 4. Sign in as the leader, filter the incident list, open a villain lead, inspect the evidence, and request reassessment with a reason. An investigator can also send a case back to the analyst queue by attaching a new report. The prior approved assessment and link history are retained.
 
-Use a configured `GROQ_API_KEY` for live semantic suggestions. The investigator can create or attach an incident, and the analyst can run the local classifier and record a linking disposition, while Groq is unavailable.
+Set `GROQ_API_KEY` for live model suggestions and `GEMINI_API_KEY` for incident embeddings. The investigator can create or attach an incident, and the analyst can run the local classifier and record a linking disposition during provider outages.
 
 ### Leader dashboard
 

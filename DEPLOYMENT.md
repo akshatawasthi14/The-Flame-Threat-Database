@@ -7,6 +7,7 @@ Deploy the merged `main` commit after [the team verification](TEAM_SETUP.md#9-in
 1. Create a Neon project and choose the region used by your Render API, or the closest available region.
 2. Create a dedicated database and owner role for this application. Copy the **direct connection URL** from Neon's Connect dialog with pooling turned off. Preserve its SSL query parameters. Retain this URL for migrations and one-time provisioning. [Neon connection reference](https://neon.com/docs/get-started/connect-neon)
 3. Keep the URL in Render's environment settings and local session-only variables when provisioning. Never put it in a Vercel `VITE_*` field, Git command, commit, screenshot, or shared ZIP.
+4. Enable pgvector in the application database using the owner role before the first deploy if the runtime role lacks extension privileges. Run `CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;` in the Neon SQL editor. [Neon pgvector](https://neon.com/docs/extensions/pgvector)
 
 ## 2. Create the Render API
 
@@ -24,8 +25,10 @@ Import the repository as a Render Blueprint using the root `render.yaml`, or cre
 | `JWT_SECRET` | Render-generated strong secret, or a freshly generated secret of at least 32 bytes |
 | `APP_ENV` | `production` |
 | `FRONTEND_ORIGINS` | Exact production Vercel URL, such as `https://your-project.vercel.app` |
-| `GROQ_API_KEY` | Backend-only key for live semantic suggestions |
+| `GROQ_API_KEY` | Backend-only key for investigator and analyst suggestions |
 | `GROQ_MODEL` | `openai/gpt-oss-20b` |
+| `GEMINI_API_KEY` | Backend-only key for analyst query embeddings and incident indexing |
+| `GEMINI_EMBEDDING_MODEL` | Optional. Defaults to `gemini-embedding-2` |
 
 Use the final Vercel origin once it is known. If the first Render deploy precedes Vercel, leave the origin list empty and fill it before the hosted sign-in test. The API rejects cross-origin browser calls until a matching origin is configured. Comma-separate additional trusted staging origins. Leave paths and wildcards out of the list. Register production and staging deployments separately when they contain different data.
 
@@ -71,6 +74,18 @@ try {
 
 Use the application's prompt to choose the administrator password. In staging or a fictional demonstration database, you can also run `python -m scripts.seed_db` in the same block before clearing the URL. That loads labelled fictional incidents and confirmed example links. Keep demo fixtures in a database intended for them.
 
+After deploying the vector migration and adding or importing archive incidents, backfill their vectors from a terminal with the backend dependencies installed. This command needs the database URL and Gemini key in the running process. Use the runtime role with the grants above or the owning role.
+
+```powershell
+$env:DATABASE_URL = (Get-Credential -UserName 'neon-url' -Message 'Paste the Neon URL in the password field').GetNetworkCredential().Password
+$env:GEMINI_API_KEY = (Get-Credential -UserName 'gemini' -Message 'Paste the Gemini key in the password field').GetNetworkCredential().Password
+try {
+    .\.venv\Scripts\python.exe -m scripts.backfill_embeddings
+} finally {
+    Remove-Item Env:DATABASE_URL, Env:GEMINI_API_KEY
+}
+```
+
 ## 4. Create the Vercel website
 
 1. Import the same repository, choose the `main` branch for production, set **Root Directory** to `frontend`, and use the Vite preset with Node.js 24 as the tested major version.
@@ -85,7 +100,7 @@ The tile layer makes ordinary browser requests to OpenStreetMap and shows attrib
 1. Open the Vercel URL in a private window. Verify the login page loads. Sign in as the bootstrap admin and create separate investigator, analyst, and leader accounts. Send credentials through your team's approved private channel.
 2. Register a reporter on another device. Submit an account with a recognizable fictional location such as Baxter Building. Verify it appears in the reporter's private report history.
 3. Sign in as the investigator on a second device and create an incident from that report. Submit a second witness account, request similar incidents, and attach it to the same case. Compare the saved original text.
-4. Sign in as the analyst. Generate and approve an ML assessment. Try live villain suggestions using Groq and confirm a supported link or record **Villain unknown**. Verify the case shows an approved level and current linking decision.
+4. Sign in as the analyst. Generate and approve an ML assessment. After backfill, request related cases and villain suggestions so Gemini, pgvector, and Groq all participate. Confirm a supported link or record **Villain unknown**. Verify the case shows an approved level and current linking decision.
 5. Sign in as the leader. Find the case by location or threat, check that it appears on the map when mappable, and inspect the linked profile when a confirmed link exists. Request reassessment and verify the analyst sees it in the queue.
 6. Verify separate reporter accounts cannot view each other's reports. Sign out and verify the app returns to login. Confirm the two health endpoints and inspect the Render logs for errors.
 7. Record the Git commit, URLs, test date, and result for each role. Ship after the hosted test passes. The automated project tests do not require or use cloud account credentials.
@@ -98,5 +113,6 @@ The tile layer makes ordinary browser requests to OpenStreetMap and shows attrib
 | Browser blocks the API request | Compare the exact Vercel origin with `FRONTEND_ORIGINS` and check the frontend CSP policy for the Render host. |
 | Render readiness fails | Inspect migration logs, Neon SSL settings, the model-training step, and the JWT secret. |
 | Groq returns rate limits or fails | Confirm the secret is in Render, check the provider account and model, and retry after the stated delay. Manual incident processing and local classification are available. |
+| Analyst search has no indexed history | Check `GEMINI_API_KEY`, confirm the database has pgvector, and run the incident embedding backfill with the same model configured in Render. |
 | Map has no point for a case | Enter NYC coordinates, a known place, or the borough during investigator creation. Unknown places stay in the list. |
 | A deploy regresses | Roll the website and API to the last healthy compatible commit. For schema-affecting failures, use the database backup or staging branch after reviewing compatibility and data impact. Avoid running an older migration checkout against a database with newer migration history. |
