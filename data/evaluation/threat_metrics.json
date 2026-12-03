@@ -1,0 +1,131 @@
+{
+  "model_version": "rf200-isotonic-v1-4434f84d14ac",
+  "class_order": [
+    "Low",
+    "Medium",
+    "High",
+    "Critical"
+  ],
+  "fit_rows": 1900,
+  "fit_groups": 19,
+  "validation": {
+    "rows": 500,
+    "macro_f1": 0.6844675410331924,
+    "per_class_recall": {
+      "Low": 0.9105691056910569,
+      "Medium": 0.6,
+      "High": 0.5166666666666667,
+      "Critical": 0.7272727272727273
+    },
+    "within_one_level_accuracy": 0.992,
+    "confusion_matrix": [
+      [
+        112,
+        11,
+        0,
+        0
+      ],
+      [
+        42,
+        75,
+        8,
+        0
+      ],
+      [
+        1,
+        42,
+        62,
+        15
+      ],
+      [
+        0,
+        3,
+        33,
+        96
+      ]
+    ],
+    "log_loss": 0.7149824942397324,
+    "calibration_bins": [
+      {
+        "count": 25,
+        "mean_confidence": 0.4684928918156375,
+        "observed_accuracy": 0.6
+      },
+      {
+        "count": 220,
+        "mean_confidence": 0.6069163337068385,
+        "observed_accuracy": 0.5545454545454546
+      },
+      {
+        "count": 119,
+        "mean_confidence": 0.7666546645207785,
+        "observed_accuracy": 0.6470588235294118
+      },
+      {
+        "count": 136,
+        "mean_confidence": 0.9435065219208337,
+        "observed_accuracy": 0.9632352941176471
+      }
+    ]
+  },
+  "synthetic_holdout": {
+    "rows": 480,
+    "macro_f1": 0.7892568383607828,
+    "per_class_recall": {
+      "Low": 0.8344827586206897,
+      "Medium": 0.7272727272727273,
+      "High": 0.7289719626168224,
+      "Critical": 0.8645833333333334
+    },
+    "within_one_level_accuracy": 0.9979166666666667,
+    "confusion_matrix": [
+      [
+        121,
+        24,
+        0,
+        0
+      ],
+      [
+        15,
+        96,
+        21,
+        0
+      ],
+      [
+        0,
+        17,
+        78,
+        12
+      ],
+      [
+        0,
+        1,
+        12,
+        83
+      ]
+    ],
+    "log_loss": 0.6011960766136242,
+    "calibration_bins": [
+      {
+        "count": 23,
+        "mean_confidence": 0.46758258072706443,
+        "observed_accuracy": 0.782608695652174
+      },
+      {
+        "count": 220,
+        "mean_confidence": 0.6064966517386838,
+        "observed_accuracy": 0.6909090909090909
+      },
+      {
+        "count": 123,
+        "mean_confidence": 0.7668141814608196,
+        "observed_accuracy": 0.8048780487804879
+      },
+      {
+        "count": 114,
+        "mean_confidence": 0.9350724156196668,
+        "observed_accuracy": 0.956140350877193
+      }
+    ]
+  }
+}
