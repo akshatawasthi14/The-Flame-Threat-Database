@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.enums import IncidentStatus, ReportStatus
 from app.models.incident import Incident
 from app.models.report import Report
+from app.rag.embeddings import index_new_incident
 from app.schemas.incident import IncidentCreate, IncidentDetail, InvestigatorReport
 
 
@@ -56,6 +57,7 @@ def create_incident(session: Session, report_id: int, data: IncidentCreate, inve
         item.status = ReportStatus.ASSIGNED.value
     incident_id = incident.id
     session.commit()
+    index_new_incident(session, incident_id)
     return incident_detail(session, incident_id)
 
 
