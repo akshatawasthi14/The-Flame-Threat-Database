@@ -4,7 +4,7 @@ A role-based threat-intelligence platform for the Fantastic Four: eyewitness acc
 
 **DEV OR DIE · Web Development Track · Culrav-Avishkar, MNNIT Allahabad · Problem Statement 02 — Villain Intelligence & Threat Analysis**
 
-One React application, one FastAPI backend and one PostgreSQL database serve five roles: reporter, investigator, analyst, leader and administrator.
+One React application, one FastAPI backend and one PostgreSQL database serve five roles: reporter, investigator, analyst, leader and administrator. The RAG pipeline uses Gemini to create incident embeddings, PostgreSQL with pgvector to store and retrieve semantic vectors, and Groq for LLM-based ranking and structured reasoning.
 
 ## Contents
 
@@ -86,12 +86,17 @@ All roles use the same web app. After sign-in the interface opens the workspace 
         ├── /auth  /reports  /investigator  /analyst  /leader  /admin  /healthz  /readyz
         │
         ├── services/   intelligence · reviews · leader · state · geo
-        ├── rag/        retriever (PostgreSQL shortlist) · llm (Groq, JSON Schema) · linking · assistant
+        ├── rag/        lexical/context retrieval · Gemini embeddings · pgvector
+        │               semantic retrieval · Groq structured ranking/reasoning
         ├── ml/         features · train · classifier (joblib artifact, loaded locally)
         └── auth/       Argon2id · JWT + server session · PostgreSQL rate limiting
                 │
                 ▼
-        PostgreSQL ── migrations 001–005, applied in order by scripts/init_db
+        PostgreSQL + pgvector
+          ├── application tables and full-text indexes
+          └── incident_embeddings (768-dimensional Gemini vectors)
+
+        migrations 001–006, applied in order by scripts/init_db
 ```
 
 **Investigator matching path:** report → PostgreSQL shortlist (up to 24 incidents) → Groq ranks shortlist IDs → server drops any ID outside the shortlist → details loaded from PostgreSQL → ranked matches with reasons.
@@ -110,7 +115,7 @@ All roles use the same web app. After sign-in the interface opens the workspace 
 | Backend | Python 3.14.7, FastAPI, Pydantic v2, Uvicorn |
 | Database | PostgreSQL (CI uses 17), SQLAlchemy 2, psycopg 3, plain SQL migrations |
 | Auth | Argon2id via argon2-cffi, PyJWT (HS256) with server-side sessions |
-| Retrieval and ranking | PostgreSQL full-text search and context filters for the shortlist; LangChain Groq client with strict JSON Schema output |
+| Retrieval and ranking | PostgreSQL full-text/context retrieval for Investigator matching; Gemini-generated embeddings stored and searched with pgvector for semantic Analyst linking; LangChain Groq client with strict JSON Schema output |
 | ML | scikit-learn (RandomForestClassifier, CalibratedClassifierCV), pandas, NumPy, joblib |
 | Hosting | Vercel (frontend), Render free plan (API), Neon (PostgreSQL) |
 | CI | GitHub Actions: PostgreSQL service, backend tests, Vite build, all-role Playwright test |
@@ -178,10 +183,11 @@ flame-threat-database/
 │   │   │   └── leader.py              # Filters, villain leads, reassessment
 │   │   │
 │   │   ├── rag/
-│   │   │   ├── retriever.py           # PostgreSQL shortlist
+│   │   │   ├── retriever.py           # PostgreSQL full-text/context + vector retrieval
+│   │   │   ├── embeddings.py          # Gemini embedding client and incident vector indexing
 │   │   │   ├── llm.py                 # Groq structured-output call
 │   │   │   ├── assistant.py           # Investigator ranking and text redaction
-│   │   │   └── linking.py             # Related incidents and villain suggestions
+│   │   │   └── linking.py             # Semantic related incidents and villain suggestions
 │   │   │
 │   │   └── ml/
 │   │       ├── features.py            # Feature lists
@@ -247,13 +253,13 @@ flame-threat-database/
         └── threat_metrics.json        # Written by app.ml.train
 ```
 
-The release holds 108 files. The generated `.joblib` model, `.venv`, `node_modules`, `dist` and every `.env` are gitignored.
+The generated `.joblib` model, `.venv`, `node_modules`, `dist`, Python cache files and every `.env` are gitignored. The incident embedding table is created by migration `006_incident_embeddings.sql`; it stores vectors in PostgreSQL through the pgvector extension.
 
 ---
 
 ## 6. Database design
 
-The schema is built by five numbered SQL migrations in `backend/scripts/sql/`. `scripts/init_db.py` applies them in order inside transactions and records each in `schema_migrations`. It is safe to rerun, and the Render start command runs it on every deploy.
+The schema is built by six numbered SQL migrations in `backend/scripts/sql/`. `scripts/init_db.py` applies them in order inside transactions and records each in `schema_migrations`. It is safe to rerun. Migration `006_incident_embeddings.sql` adds the incident-embedding storage required by semantic retrieval and uses PostgreSQL's pgvector extension.
 
 | Migration | Adds |
 |---|---|
@@ -262,6 +268,7 @@ The schema is built by five numbered SQL migrations in `backend/scripts/sql/`. `
 | `003_analyst.sql` | Evidence revision and threat level on incidents, `villains`, `threat_assessments`, `incident_villains` |
 | `004_leader.sql` | Linking status, reassessment fields, borough and coordinates on incidents |
 | `005_session_security.sql` | `access_sessions`, `request_counters` |
+| `006_incident_embeddings.sql` | `incident_embeddings` and the vector column/index used for semantic incident retrieval |
 
 | Table | Key columns |
 |---|---|
@@ -273,6 +280,7 @@ The schema is built by five numbered SQL migrations in `backend/scripts/sql/`. `
 | `incident_villains` | `id`, `incident_id` FK, `villain_id` FK, `evidence_revision`, `status`, `source`, `reason`, `evidence_incident_ids`, `evidence_report_ids`, review fields; unique `(incident_id, villain_id)` |
 | `access_sessions` | `id` (token `jti`), `user_id` FK (cascade delete), `expires_at` |
 | `request_counters` | `bucket` (hashed scope and window), `hits`, `expires_at` |
+| `incident_embeddings` | Incident reference, embedding model name, text version and 768-dimensional vector generated by Gemini; used for semantic similarity retrieval |
 | `schema_migrations` | Names of applied migrations, used by `/readyz` |
 
 **Constraints and indexes**
@@ -329,28 +337,37 @@ Tokens issued before migration 005 require a fresh sign-in. A browser reload als
 
 ## 9. Incident matching and villain linking
 
-Both features use **PostgreSQL to shortlist** and **Groq to rank**. There is no vector index; the server controls which IDs the model may return.
+The project has **two related retrieval paths**. They do not both use embeddings, and Gemini does not replace Groq.
 
-**Shortlist (`rag/retriever.py`)**
+### Investigator: lexical and contextual matching
 
-1. Take the most recent incidents. If there are 24 or fewer, send them all.
-2. For larger databases combine up to 14 full-text matches (terms from the report text), up to 8 incidents at the same location or within 24 hours, and recent incidents, capped at 24.
-3. Villain candidates (`rag/linking.py`) combine villains with the most confirmed links, villains whose name, characteristics or abilities match the terms, and the first profiles, capped at 24. Up to 8 related incidents are returned.
+The Investigator report-matching path uses PostgreSQL full-text search and contextual filters to build a bounded candidate set. It then asks Groq to rank the supplied candidate IDs and explain why a candidate may be the same incident or a related incident.
 
-**Ranking (`rag/llm.py`)**
-
-- Temperature 0, strict JSON Schema output, 20-second timeout, no retries.
-- The system prompt treats every field as untrusted evidence, gives the model no tools, and asks for the strongest matches first, with an empty list when evidence is weak.
-- Investigator matches are labelled `possible_same_incident` or `related_incident`, with relevance `high` / `medium` / `low` and a short reason.
+- The server controls the candidate IDs that Groq is allowed to return.
+- Candidate details are loaded from PostgreSQL; model output is not treated as database truth.
 - Free-text excerpts are length-limited and common email and phone patterns are redacted before leaving the server.
-- Returned IDs are checked against the shortlist. Anything else is dropped.
-- Results for unchanged inputs can be reused for up to ten minutes per backend process.
-- With no incidents, the endpoint returns an empty list without contacting Groq.
-- Database connections are released during the external call.
+- Returned IDs are checked against the supplied shortlist. Anything outside it is discarded.
+- The result labels include `possible_same_incident` and `related_incident`, with `high`, `medium` or `low` relevance and a short reason.
+
+### Analyst: semantic incident and villain linking
+
+The Analyst linking path can use semantic retrieval backed by Gemini embeddings and pgvector.
+
+1. The backend prepares incident text for embedding.
+2. The backend calls Google's Gemini embedding API using the configured `GEMINI_EMBEDDING_MODEL` (default: `gemini-embedding-2`).
+3. Gemini returns a numerical embedding. The configured implementation requests **768 dimensions**.
+4. The backend stores the vector in PostgreSQL in the `incident_embeddings` table. The PostgreSQL `vector` extension, provided by pgvector, supplies the vector data type and similarity operations.
+5. When linking an incident, the backend generates a query embedding and uses pgvector cosine-distance retrieval to find semantically similar stored incident vectors. The retrieval path also applies contextual information such as location and observation time.
+6. The backend assembles related incident and villain candidates. Groq is then used for LLM-based comparison and structured suggestions where configured by the workflow.
+7. The server validates returned identifiers and persists suggestions as `suggested`. Only an analyst can confirm or reject them.
+
+**Who does what:** Gemini creates embeddings; pgvector stores vectors and performs vector similarity search inside PostgreSQL; Groq performs LLM-based ranking/reasoning and returns structured suggestions. pgvector does not generate embeddings, and Gemini does not make the final analyst decision.
+
+**Fallback:** if Gemini credentials or semantic retrieval are unavailable, the relevant linking path can use its configured non-semantic retrieval fallback. That fallback is not equivalent to a populated or functioning vector index. A database can have the migration applied while still having few or no incident vectors indexed.
 
 **Corroboration:** the server counts support only from **confirmed** links on distinct retrieved cases. Suggested and rejected links never count as evidence.
 
-**Failure handling:** rate limit → 429 with `Retry-After`; timeout → 504; provider error → 502; invalid or fabricated output → 502. Manual grouping and the local classifier keep working throughout.
+**Failure handling:** provider rate limit → 429 with `Retry-After`; timeout → gateway timeout/error handling; provider or invalid-response error → 502. Manual grouping and the local classifier remain separate from the external embedding and LLM providers.
 
 ---
 
@@ -440,7 +457,7 @@ All endpoints except `/auth/register`, `/auth/login`, `/healthz` and `/readyz` r
 | Method and path | Result |
 |---|---|
 | `GET /healthz` | Process is alive |
-| `GET /readyz` | Ready only when the JWT secret is set, the latest migration is applied and the model file exists |
+| `GET /readyz` | Ready only when required production configuration, the latest migration and the model artifact are available (see the current health route implementation) |
 | `POST /auth/register` | Create a **reporter** account |
 | `POST /auth/login` | Exchange credentials for a token and server session |
 | `POST /auth/logout` | Revoke this session |
@@ -503,15 +520,23 @@ Writes are capped at 256 KiB. Validation errors do not echo submitted values. Ev
 
 The release is tested with **Python 3.14.7** and **Node.js 24**. The commands below are for Windows PowerShell; on macOS or Linux use the matching `.venv/bin/python` paths and `npm`.
 
-### 1. PostgreSQL
+### 1. PostgreSQL and pgvector
 
-Open SQL Shell (psql) as the local administrator and run once. Choose a new password when prompted.
+Install PostgreSQL and ensure the pgvector extension is available on the server. Create the local role and database:
 
 ```sql
 CREATE ROLE flame_app LOGIN;
 \password flame_app
 CREATE DATABASE flame_threat OWNER flame_app;
 ```
+
+Before running the application migrations, enable the `vector` extension in the `flame_threat` database using a database role permitted to create extensions:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS vector;
+```
+
+Verify that the extension is installed before relying on semantic retrieval. The exact extension-installation step can vary by local PostgreSQL distribution; installing the Python `pgvector` package alone does not install the PostgreSQL server extension.
 
 ### 2. Backend environment
 
@@ -523,7 +548,7 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-Open `backend/.env`, set `PGPASSWORD` to the `flame_app` password and paste the generated value into `JWT_SECRET`. Leave `DATABASE_URL`, `MIGRATION_DATABASE_URL` and `FRONTEND_ORIGINS` empty for local work.
+Open `backend/.env`, set `PGPASSWORD` to the `flame_app` password and paste the generated value into `JWT_SECRET`. Leave hosted-only URL/origin settings empty for local work unless your `.env.example` specifies otherwise. Set `GEMINI_API_KEY` for semantic embedding generation and `GROQ_API_KEY` for LLM ranking/reasoning. For a local PostgreSQL installation, make sure the pgvector extension is installed and enabled in the database before applying the embedding migration.
 
 | Setting | Meaning |
 |---|---|
@@ -531,11 +556,13 @@ Open `backend/.env`, set `PGPASSWORD` to the `flame_app` password and paste the 
 | `DATABASE_URL` | Full URL; takes priority and is required in production |
 | `MIGRATION_DATABASE_URL` | Optional separate credential for migrations |
 | `JWT_SECRET`, `JWT_TTL_MINUTES` | Signing secret (32+ bytes) and token lifetime |
-| `GROQ_API_KEY`, `GROQ_MODEL` | Optional live suggestions. The model defaults to `openai/gpt-oss-20b` and must support JSON Schema output. |
+| `GROQ_API_KEY`, `GROQ_MODEL` | Optional Groq-powered ranking/reasoning. The model defaults to `openai/gpt-oss-20b` and must support JSON Schema output. |
+| `GEMINI_API_KEY`, `GEMINI_EMBEDDING_MODEL` | Gemini embedding credentials and model. The model defaults to `gemini-embedding-2`; the application requests 768-dimensional vectors. |
+| pgvector | PostgreSQL extension required for vector storage and cosine-distance retrieval. Enable it in the target PostgreSQL database before using semantic retrieval. |
 | `APP_ENV` | `development` or `production` |
 | `FRONTEND_ORIGINS` | Comma-separated exact browser origins |
 
-Never commit `.env` or the Groq key.
+Never commit `.env`, Groq or Gemini keys, database URLs or JWT secrets.
 
 ### 3. Create tables, train, seed, create the administrator
 
@@ -581,16 +608,19 @@ Deploy the merged `main` branch in this order: **Neon** (database), **Render** (
 
 | Component | Platform | Configuration |
 |---|---|---|
-| Database | Neon | Dedicated database and role; **direct** (unpooled) URL with `?sslmode=require` |
-| API | Render (blueprint in `render.yaml`, service `flame-threat-api`, free plan, Python 3.14.7) | Build installs packages and trains the classifier. Start runs `scripts.init_db`, then Uvicorn. Health check on `/readyz`. |
+| Database | Neon | PostgreSQL database with pgvector enabled. Use the connection URL arrangement required by the current backend configuration; where separate variables are configured, use the pooled application URL for `DATABASE_URL` and the direct/unpooled URL for `MIGRATION_DATABASE_URL`. Keep Neon’s required SSL query parameters. |
+| API | Render (blueprint in `render.yaml`, service `flame-threat-api`, free plan, Python 3.14.7) | Build installs packages and trains the classifier. Start applies migrations, then starts Uvicorn. Health check on `/readyz`. |
 | Website | Vercel | Root directory `frontend`, Vite preset, Node 24, `VITE_API_URL` = the Render origin |
 
 | Variable | Where | Value |
 |---|---|---|
-| `DATABASE_URL` | Render | Neon direct URL |
+| `DATABASE_URL` | Render | Neon application connection URL (pooled if that is what the service configuration specifies) |
+| `MIGRATION_DATABASE_URL` | Render | Neon direct/unpooled URL for schema migrations, when configured |
 | `JWT_SECRET` | Render | Generated automatically |
 | `APP_ENV` | Render | `production` (set by the blueprint) |
-| `GROQ_API_KEY` | Render | Optional |
+| `GROQ_API_KEY` | Render | Optional; enables Groq ranking/reasoning |
+| `GEMINI_API_KEY` | Render | Required for live Gemini embedding generation |
+| `GEMINI_EMBEDDING_MODEL` | Render | `gemini-embedding-2` unless explicitly overridden |
 | `FRONTEND_ORIGINS` | Render | Exact Vercel address: scheme and host only, no path and no trailing slash |
 | `VITE_API_URL` | Vercel | Render origin (HTTPS, no `/api`). The Vercel build fails on purpose if it is wrong. |
 
@@ -661,7 +691,9 @@ Details and the files behind each row are in [RELEASE_CHECKS.md](RELEASE_CHECKS.
 
 - All data is fictional. Reported metrics describe the simulation, not real-world accuracy.
 - The classifier can recover the generator's labelling rule. Group-separated splits reduce this effect but do not remove it.
-- Similar-incident and linking suggestions rank a shortlist of at most 24 incidents or villains, chosen by PostgreSQL full-text and context rules. There is no embedding or vector index, so an incident that shares no keywords, place or time with the report may never reach the model.
+- Investigator matching uses PostgreSQL full-text and contextual candidate retrieval before Groq ranking; it is not the same as the Analyst semantic retrieval path.
+- Analyst semantic retrieval depends on Gemini credentials, the configured embedding model, migration `006_incident_embeddings.sql`, pgvector being enabled in PostgreSQL, and incident vectors having been indexed. A migrated database does not automatically mean every historical incident already has an embedding.
+- Semantic similarity is a retrieval aid, not proof that two incidents are connected. Groq suggestions remain unconfirmed until an analyst reviews them.
 - Groq output is not deterministic across model versions. Server-side ID validation bounds the failure mode but does not guarantee correct reasoning.
 - The ranking cache is per backend process and lasts up to ten minutes.
 - A browser reload requires sign-in again, and tokens issued before migration 005 are invalid.

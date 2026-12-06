@@ -1,253 +1,349 @@
-# Team setup and GitHub handoff
+# Team Setup and GitHub Workflow
 
-Use the ZIP as a read-only copy of the assembled release. Build and test it locally as a whole. When your team is ready to publish, each teammate imports only the files assigned to them, makes their own commits, and pushes their branch. The integrator combines those branches during one handoff.
+This guide describes the **integrated Flame Threat Database project**,
+its actual team ownership, and the workflow for setting up a development
+copy.
 
-## 1. Assign owners before anyone copies files
+> **Important:** This guide reflects the branches used in the completed
+> integration. It does not describe the older `team/frontend-design` or
+> `team/react-workflows` split. The frontend work was delivered on
+> `team/new-frontend`.
 
-| Owner | Files | Responsibility |
-|---|---|---|
-| Frontend design | `frontend/index.html`, `frontend/src/index.css`, `frontend/src/components/` | Layout, responsive styling, and the visual map component |
-| Backend and database | `backend/` except `backend/app/ml/` and `backend/tests/test_ml.py` | API, auth, database migrations, RAG, provisioning scripts, and backend workflow tests |
-| React workflows | `frontend/src/App.jsx`, `frontend/src/main.jsx`, `frontend/src/pages/`, `frontend/src/services/`, `frontend/src/utils/`, Vite and npm files, Playwright config and browser tests | Role screens, state, API integration, and browser automation |
-| ML | `backend/app/ml/` source, `backend/tests/test_ml.py`, `data/` | Dataset generation, classifier training, inference, and recorded evaluation |
-| Integrator | Root documentation and ignore file, `.github/`, `render.yaml`, `frontend/vercel.json`, `frontend/.env.example` | Repository bootstrap, integration, CI, and deployment |
+## 1. Project structure
 
-The first and third assignments deliberately distinguish UI presentation from React workflows. The integrator can also be one of those four people. If someone else owns RAG, transfer `backend/app/rag/` and `backend/tests/test_groq_ranking.py` before copying anything. Each person should review and test the work they actually contribute and use their own Git identity. Follow the team's course rules for disclosing AI assistance.
+The project is a full-stack application:
 
-## 2. Verify the complete ZIP locally
+  ------------------------------------------------------------------------
+  Area                    Technology               Responsibility
+  ----------------------- ------------------------ -----------------------
+  Frontend                React, Vite              Role-based user
+                                                   interface
 
-1. Extract it into a folder separate from your Git clone. Open the extracted project's [local setup guide](README.md#complete-local-setup).
-2. Install the backend and frontend dependencies. Configure your **local** PostgreSQL and JWT secret in `backend/.env`. Keep production database URLs and provider keys out of local tests.
-3. Run migrations, train the model, and seed the fictional archive as described in the README. Start both servers to check your role. The browser test can run independently on ports 8011 and 5179, using its own fixtures.
-4. Run the complete checks below from the extracted project root. Set `FLAME_TEST_POSTGRES` only when connected to a development or test database whose application role can create schemas.
+  Backend                 FastAPI, Python          API, authentication,
+                                                   business logic and
+                                                   workflows
 
-```powershell
-Push-Location backend
-.\.venv\Scripts\python.exe -m pip check
-.\.venv\Scripts\python.exe -m app.ml.train
-$env:FLAME_TEST_POSTGRES = '1'
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-$env:PYTHON = (Resolve-Path .\.venv\Scripts\python.exe).Path
-Pop-Location
+  Database                PostgreSQL on Neon       Persistent application
+                                                   data
 
-Push-Location frontend
+  Vector search           pgvector                 Stores and searches
+                                                   numerical embeddings in
+                                                   PostgreSQL
+
+  Embeddings              Google Gemini API        Converts incident text
+                          (`gemini-embedding-2`)   into 768-dimensional
+                                                   vectors
+
+  LLM reasoning           Groq API                 Ranks and explains
+                                                   candidate incident
+                                                   matches and generates
+                                                   AI suggestions
+
+  Threat classification   Python ML model          Produces threat-level
+                          (scikit-learn)           predictions from
+                                                   incident assessment
+                                                   features
+
+  Frontend hosting        Vercel                   Hosts the React
+                                                   application
+
+  Backend hosting         Render                   Hosts the FastAPI
+                                                   service
+  ------------------------------------------------------------------------
+
+### How the AI/search components work
+
+1.  The backend sends incident text to the Gemini embedding model.
+2.  Gemini returns a numerical embedding. Gemini creates the vector;
+    pgvector does not.
+3.  The backend stores the embedding in PostgreSQL using the pgvector
+    extension.
+4.  For semantic retrieval, the backend submits a query vector and
+    pgvector finds nearby stored vectors using vector-distance search.
+5.  The backend prepares and reranks candidate records. Groq is then
+    used for LLM-based comparison/reasoning and structured suggestions
+    where the workflow calls for it.
+
+**Important workflow distinction:** Analyst villain-linking uses
+semantic/vector retrieval. Investigator report matching uses keyword and
+contextual candidate retrieval followed by reranking and Groq
+evaluation; do not assume every Investigator search uses Gemini
+embeddings.
+
+## 2. Actual team ownership and branches
+
+These are the branch names used in the integration:
+
+  ------------------------------------------------------------------------
+  Branch                  Owner / area            Main responsibility
+  ----------------------- ----------------------- ------------------------
+  `team/backend-db`       Backend and database    Database models and
+                                                  migrations,
+                                                  configuration, database
+                                                  integration, embedding
+                                                  configuration/indexing
+                                                  hooks, backend services
+                                                  and dependencies
+
+  `team/rag-and-tests`    RAG and tests           Embedding client,
+                                                  pgvector retrieval,
+                                                  reranking,
+                                                  Investigator/Analyst
+                                                  retrieval workflows and
+                                                  related tests
+
+  `team/new-frontend`     Frontend                Integrated React/Vite
+                                                  frontend, role screens,
+                                                  shared UI, API client
+                                                  and browser workflow
+                                                  tests
+
+  `team/ml`               Machine learning        Threat classifier
+                                                  source,
+                                                  training/evaluation
+                                                  assets and ML tests
+
+  `team/integrator`       Integration and         CI, hosting
+                          deployment              configuration,
+                                                  deployment
+                                                  documentation, release
+                                                  checks and integration
+                                                  coordination
+  ------------------------------------------------------------------------
+
+The frontend was handled as one integrated contribution on
+**`team/new-frontend`**. Do not split it into the old
+`team/frontend-design` and `team/react-workflows` branches.
+
+The RAG implementation is owned by **`team/rag-and-tests`**, not folded
+into the backend/database branch. It depends on backend configuration
+and database support, so the two areas must be integrated together.
+
+`team/ml` was not changed as part of the later frontend/RAG/pgvector
+integration described by the release handoff. Keep ML ownership separate
+unless a future task explicitly changes it.
+
+## 3. Clone the repository
+
+Install Git, Python, Node.js (with npm), and PostgreSQL if you are
+running the database locally. Then clone the repository:
+
+``` powershell
+git clone https://github.com/akshatawasthi14/The-Flame-Threat-Database.git flame-git
+Set-Location .\flame-git
+
+git switch main
+git pull --ff-only origin main
+```
+
+Check the current branch and working tree:
+
+``` powershell
+git status -sb
+git branch -a
+```
+
+Use the repository's `README.md` as the source of truth for the current
+local installation commands and required versions. Do not copy an old
+release ZIP over your Git checkout.
+
+## 4. Configure local environment variables
+
+Create local environment files from the checked-in examples:
+
+``` powershell
+Copy-Item .\backend\.env.example .\backend\.env
+Copy-Item .\frontend\.env.example .\frontend\.env
+```
+
+If a local `.env` already exists, do not overwrite it. Edit it instead.
+
+Configure local development values in `backend/.env`, including:
+
+-   A local PostgreSQL connection string.
+-   A strong local JWT/authentication secret.
+-   `GROQ_API_KEY` for Groq-powered reasoning workflows.
+-   `GEMINI_API_KEY` for creating and querying the semantic embedding
+    index.
+-   The embedding model setting shown in `.env.example`.
+
+Configure the frontend API base URL in `frontend/.env` according to
+`frontend/.env.example`.
+
+**Never commit `.env` files, API keys, database URLs, JWT secrets, or
+other credentials.** Use local development credentials for local
+testing. Do not point tests or experiments at the production Neon
+database.
+
+A Gemini key is needed for real embedding generation and semantic
+indexing. If Gemini is unavailable, the application may use its
+configured non-semantic fallback for relevant retrieval paths; this is
+not the same as having a populated semantic index. Groq credentials are
+needed for the Groq-powered reasoning workflows.
+
+## 5. Database and pgvector
+
+The application database is PostgreSQL. The semantic search feature
+additionally requires the PostgreSQL `vector` extension provided by
+pgvector.
+
+-   Run the numbered database migrations using the repository's
+    documented migration command.
+-   The migration that creates the incident embedding table enables/uses
+    the vector extension.
+-   A PostgreSQL instance used for vector tests must have pgvector
+    installed and available.
+-   SQLite-based tests do not prove that PostgreSQL vector operations
+    work.
+-   When setting up a fresh development database, apply migrations
+    before running workflows that depend on the new schema.
+-   Run the embedding backfill command documented in the
+    README/deployment guide when a database has existing incidents that
+    need indexing.
+
+Do not run seed or backfill commands against production unless the task
+specifically requires it and the operator has verified the target
+database. Never paste database credentials into chat, issues, or
+commits.
+
+## 6. Install dependencies and run the application
+
+Follow the exact commands in the current `README.md` under local setup.
+The general setup consists of:
+
+1.  Create and activate a Python virtual environment in `backend`.
+2.  Install the backend requirements (including development requirements
+    when running tests).
+3.  Configure and migrate a local PostgreSQL database with pgvector
+    available.
+4.  Train or prepare the threat-classification model if the README says
+    the local setup requires it.
+5.  Start the FastAPI backend using the documented command.
+6.  Install frontend dependencies with `npm ci`.
+7.  Start the Vite frontend using the documented npm script.
+
+Do not assume that a command from an old release guide still matches the
+current repository. Check `README.md`, `backend/requirements*.txt`, and
+`frontend/package.json` if a script or dependency has changed.
+
+## 7. Testing
+
+Run tests against a **development/test database**, never the production
+database.
+
+### Backend
+
+From the `backend` directory, use the virtual environment's Python
+executable and the test command documented in the README. For the full
+PostgreSQL suite, configure `FLAME_TEST_POSTGRES` only when connected to
+a disposable test database with the permissions required by the tests.
+
+The SQLite/default test path can skip PostgreSQL- and pgvector-specific
+tests. A passing SQLite suite alone does not validate vector storage or
+similarity queries.
+
+### Frontend
+
+From the `frontend` directory:
+
+``` powershell
 npm.cmd ci
 npm.cmd run build
 npx.cmd playwright install chromium
 npm.cmd run test:e2e
-npm.cmd audit --audit-level=high
-Pop-Location
-
-Remove-Item Env:FLAME_TEST_POSTGRES
-Remove-Item Env:PYTHON
 ```
 
-Expect the backend runner to finish with `OK`, Vite to write `dist/`, and Playwright to pass the all-role browser test. Backend tests create and remove their own schemas. Playwright uses fictional data, mocked Groq responses, and intercepted map tiles. A failed test is a blocker for the final integration. Rerun the specific failing command and share its output with the owner.
+Run any additional lint, audit, or test scripts that are present in
+`frontend/package.json`.
 
-## 3. Bootstrap the shared repository once
+### Before requesting review
 
-The integrator creates a GitHub repository with a `main` branch and grants each member write access. If your repository already has a useful README or commits, keep them and review the release differences. For an empty repository, initialize it with a one-line README in GitHub so everyone can branch from the same base. The integrator publishes only the ignore rules in this first commit. The release remains local until the coordinated handoff.
+``` powershell
+git status --short
+git diff
+```
 
-```powershell
-git clone https://github.com/YOUR-ORG/flame-threat-database.git flame-git
-Set-Location flame-git
+Confirm that: - Your changes are limited to your assigned area, except
+for changes agreed with the relevant owner. - No `.env`, secrets,
+virtual environments, `node_modules`, build output, generated model
+files, or test artifacts are staged. - Relevant tests have been run and
+their results are included in the pull request.
+
+## 8. Branch and pull-request workflow
+
+For new work, branch from the latest `main`:
+
+``` powershell
 git switch main
 git pull --ff-only origin main
-git config user.name "Your GitHub display name"
-git config user.email "YOUR_VERIFIED_EMAIL_OR_GITHUB_NOREPLY"
+git switch -c team/short-description
 ```
 
-In the integrator's clone, copy the release `.gitignore` into the repository root, stage it, and inspect the diff. If direct pushes to `main` are disabled, make a `setup/ignore-rules` branch and merge that single PR first.
+Use the existing ownership branches only when continuing work that
+belongs on them. Otherwise, use a clearly named task branch and
+coordinate with the owner.
 
-```powershell
-Copy-Item 'C:\release\flame-threat-database\.gitignore' .gitignore
-git add -- .gitignore
+Make focused commits and push your branch:
+
+``` powershell
+git status --short
+git add <your-files>
 git diff --cached
-git commit -m "Ignore local secrets and generated files"
-git push origin main
+git commit -m "Describe the change"
+git push -u origin team/short-description
 ```
 
-## 4. Set up the copy helper in each member's clone
+Open a pull request into `main` and include: - What changed and why. -
+Which files or areas changed. - Commands/tests run and their actual
+results. - Any migrations, environment variables, or deployment steps
+required.
 
-Set the path to the extracted ZIP directory containing `backend`, `frontend`, and `data`. Run the helper from the root of your Git checkout. It copies only what you request. For ML, it skips the locally generated model and caches. Keep the rest of the release in a separate directory so tests do not depend on untracked files in your author branch.
+Do not claim a test passed if it was skipped. In particular, identify
+tests skipped because PostgreSQL/pgvector was unavailable.
 
-```powershell
-$Release = (Resolve-Path 'C:\release\flame-threat-database').Path
-$Checkout = (Get-Location).Path
+## 9. Integration and release
 
-function Import-ReleasePath([string] $RelativePath) {
-    $SourceItem = Get-Item -LiteralPath (Join-Path $Release $RelativePath) -Force
-    if ($SourceItem.PSIsContainer) {
-        $Files = Get-ChildItem -LiteralPath $SourceItem.FullName -File -Recurse -Force
-    } else {
-        $Files = @($SourceItem)
-    }
-    foreach ($File in $Files) {
-        $Relative = $File.FullName.Substring($Release.Length + 1)
-        if ($Relative -match '(^|[\\/])(\.venv|node_modules|dist|__pycache__|trained_models|test-results|playwright-report)([\\/]|$)' -or
-            ($File.Name -match '^\.env($|\.)' -and $File.Name -ne '.env.example')) { continue }
-        $Destination = Join-Path $Checkout $Relative
-        New-Item -ItemType Directory -Path (Split-Path $Destination) -Force | Out-Null
-        Copy-Item -LiteralPath $File.FullName -Destination $Destination -Force
-    }
-}
+The integrator coordinates dependent branches and verifies the combined
+application. The backend/database and RAG work are interdependent;
+integrate and test them together. The frontend contribution is the
+`team/new-frontend` branch.
 
-git status --short
-git config --get user.name
-git config --get user.email
-```
+The completed integration history included the backend/database,
+RAG/tests, frontend and integrator contributions. The ML branch remained
+unchanged in that integration.
 
-Complete one copy-and-stage block at a time. Before every `git commit`, inspect `git status --short` and `git diff --cached --stat`. Use `git diff --cached` to review the content. If you staged another owner's file, unstage it with `git restore --staged -- PATH`. A partial contribution branch can have unresolved imports until the other owners' files are merged, so run your checks against the assembled copy in Section 2.
+For future integrations:
 
-## 5. Frontend design owner
+1.  Fetch the latest remote branches.
+2.  Confirm each contributor's branch and test results.
+3.  Merge reviewed branches into a dedicated integration branch,
+    preserving contributor commits.
+4.  Resolve conflicts with the relevant file owner; do not silently
+    overwrite another team's work.
+5.  Run the complete backend, PostgreSQL/pgvector and frontend checks on
+    the assembled branch.
+6.  Verify that secrets and generated artifacts are not tracked.
+7.  Open a pull request from the integration branch into `main`.
+8.  Wait for CI and review before merging.
+9.  Deploy only from the approved `main` commit, following
+    `DEPLOYMENT.md`.
 
-Check desktop and mobile layouts against the assembled app. In the leader workspace, verify map markers and zones, the legend, and that a wide incident table scrolls inside its panel.
+Use the current `DEPLOYMENT.md`, `RELEASE_CHECKS.md`, `render.yaml`,
+`.github/workflows/ci.yml`, and frontend hosting configuration for the
+exact deployment process. This team guide explains ownership and
+development workflow; it is not a replacement for the deployment
+runbook.
 
-```powershell
-git switch main
-git pull --ff-only origin main
-git switch -c team/frontend-design
-Import-ReleasePath 'frontend/index.html'
-Import-ReleasePath 'frontend/src/index.css'
-git add -- frontend/index.html frontend/src/index.css
-git diff --cached --stat
-git commit -m "Build responsive workspace styles and page shell"
+## 10. Quick reference
 
-Import-ReleasePath 'frontend/src/components'
-git add -- frontend/src/components/IncidentMap.jsx
-git diff --cached --stat
-git commit -m "Render incident zones and markers on the NYC map"
-git push -u origin team/frontend-design
-```
-
-## 6. Backend and database owner
-
-Run the PostgreSQL suite from the assembled copy. Confirm the migration runner works from an empty database and when rerun, the earlier schemas upgrade, role guards deny cross-role calls, an old token fails after logout, and bad Groq requests have useful responses.
-
-```powershell
-git switch main
-git pull --ff-only origin main
-git switch -c team/backend-db
-
-@('backend/.env.example', 'backend/requirements.txt', 'backend/requirements-dev.txt',
-  'backend/app/__init__.py', 'backend/app/config.py', 'backend/app/database.py',
-  'backend/app/enums.py', 'backend/app/models', 'backend/scripts') | ForEach-Object { Import-ReleasePath $_ }
-git add -- backend/.env.example backend/requirements.txt backend/requirements-dev.txt backend/app/__init__.py backend/app/config.py backend/app/database.py backend/app/enums.py backend/app/models backend/scripts
-git diff --cached --stat
-git commit -m "Add PostgreSQL models, migrations, and provisioning"
-
-@('backend/app/main.py', 'backend/app/http.py', 'backend/app/auth', 'backend/app/routes',
-  'backend/app/schemas', 'backend/app/services') | ForEach-Object { Import-ReleasePath $_ }
-git add -- backend/app/main.py backend/app/http.py backend/app/auth backend/app/routes backend/app/schemas backend/app/services
-git diff --cached --stat
-git commit -m "Implement role APIs and secure session handling"
-
-Import-ReleasePath 'backend/app/rag'
-Import-ReleasePath 'backend/tests/test_groq_ranking.py'
-git add -- backend/app/rag backend/tests/test_groq_ranking.py
-git diff --cached --stat
-git commit -m "Retrieve and validate Groq incident and villain suggestions"
-
-@('__init__.py', 'browser_server.py', 'test_reporter.py', 'test_investigator.py',
-  'test_analyst.py', 'test_leader.py', 'test_release.py') | ForEach-Object {
-    Import-ReleasePath ("backend/tests/" + $_)
-}
-git add -- backend/tests/__init__.py backend/tests/browser_server.py backend/tests/test_reporter.py backend/tests/test_investigator.py backend/tests/test_analyst.py backend/tests/test_leader.py backend/tests/test_release.py
-git diff --cached --stat
-git commit -m "Verify migrations, workflows, and release edge cases"
-git push -u origin team/backend-db
-```
-
-## 7. React workflows owner
-
-Run `npm.cmd ci`, `npm.cmd run build`, and `npm.cmd run test:e2e` from the assembled copy. Check that reporter signup, sign-out and role switching work, error banners show readable messages, and the tests exercise the cross-origin API connection used by the deployed frontend.
-
-```powershell
-git switch main
-git pull --ff-only origin main
-git switch -c team/react-workflows
-
-@('frontend/package.json', 'frontend/package-lock.json', 'frontend/vite.config.js',
-  'frontend/src/App.jsx', 'frontend/src/main.jsx', 'frontend/src/services',
-  'frontend/src/utils') | ForEach-Object { Import-ReleasePath $_ }
-git add -- frontend/package.json frontend/package-lock.json frontend/vite.config.js frontend/src/App.jsx frontend/src/main.jsx frontend/src/services frontend/src/utils
-git diff --cached --stat
-git commit -m "Connect the React app to authentication and the API"
-
-Import-ReleasePath 'frontend/src/pages'
-git add -- frontend/src/pages
-git diff --cached --stat
-git commit -m "Complete reporter, investigator, analyst, leader, and admin screens"
-
-Import-ReleasePath 'frontend/playwright.config.mjs'
-Import-ReleasePath 'frontend/tests'
-git add -- frontend/playwright.config.mjs frontend/tests
-git diff --cached --stat
-git commit -m "Exercise the full role workflow in Playwright"
-git push -u origin team/react-workflows
-```
-
-## 8. ML owner
-
-Run the generator and training commands in the assembled copy. Inspect `data/evaluation/threat_metrics.json`, check group separation and class coverage, and run `python -m unittest tests.test_ml -v` from `backend/` using its virtual environment. Package the reproducible source, fixtures, and metrics. Generate the joblib file during setup or deployment.
-
-```powershell
-git switch main
-git pull --ff-only origin main
-git switch -c team/ml
-
-Import-ReleasePath 'data'
-git add -- data
-git diff --cached --stat
-git commit -m "Add fictional case records and grouped ML datasets"
-
-Import-ReleasePath 'backend/app/ml'
-Import-ReleasePath 'backend/tests/test_ml.py'
-git add -- backend/app/ml backend/tests/test_ml.py
-git diff --cached --stat
-git commit -m "Train and verify the calibrated threat classifier"
-git push -u origin team/ml
-```
-
-## 9. Integrator merges, verifies, and hands off
-
-Ask each owner to share the branch name and their local test output. Merge the branches into one release branch, keeping the individual commits. Avoid copying the entire ZIP into this branch, because doing so can hide missing files or duplicate ownership.
-
-```powershell
-git switch main
-git pull --ff-only origin main
-git fetch origin --prune
-git switch -c release/integration
-
-git merge --no-ff origin/team/backend-db
-git merge --no-ff origin/team/ml
-git merge --no-ff origin/team/frontend-design
-git merge --no-ff origin/team/react-workflows
-
-@('README.md', 'TEAM_SETUP.md', 'DEPLOYMENT.md', 'RELEASE_CHECKS.md',
-  'render.yaml', 'frontend/vercel.json', 'frontend/.env.example',
-  '.github/workflows/ci.yml') | ForEach-Object { Import-ReleasePath $_ }
-git add -- README.md TEAM_SETUP.md DEPLOYMENT.md RELEASE_CHECKS.md render.yaml frontend/vercel.json frontend/.env.example .github/workflows/ci.yml
-git diff --cached --stat
-git commit -m "Configure CI, hosting, and team release documentation"
-git status --short
-git log --format="%h %an <%ae> %s" --all
-```
-
-If Git reports a conflict, stop that merge and ask the relevant file owners to review it. To restart the merge after reviewing the conflict list, use `git merge --abort` while the merge is in progress. Deliberately validate the assembled branch in a clean checkout.
-
-```powershell
-git worktree add --detach ..\flame-release-check HEAD
-Set-Location ..\flame-release-check
-git status --short
-git ls-files | Select-String '(^|/)(\.env$|node_modules/|\.venv/|[^/]+\.joblib$)'
-```
-
-The final command should produce no matches. Set up the worktree from the README and run Section 2. Return to the integration checkout, push `release/integration`, and open one PR into `main`. Review the author history and wait for **Verify release** to pass. Use GitHub's **Create a merge commit** option to retain the individual commits. After merging, follow the [deployment guide](DEPLOYMENT.md) from the merged commit.
-
-```powershell
-Set-Location ..\flame-git
-git push -u origin release/integration
-```
-
-[GitHub commit attribution](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) · [GitHub pull request merge strategies](https://docs.github.com/en/pull-requests/reference/pull-request-merges)
+-   **Frontend branch:** `team/new-frontend`
+-   **Backend/database branch:** `team/backend-db`
+-   **RAG and tests branch:** `team/rag-and-tests`
+-   **ML branch:** `team/ml` (unchanged in the later integration)
+-   **Integrator branch:** `team/integrator`
+-   **Embeddings:** generated by Gemini
+-   **Vector storage and similarity search:** PostgreSQL with pgvector
+-   **LLM reasoning and suggestions:** Groq
+-   **Frontend hosting:** Vercel
+-   **Backend hosting:** Render
+-   **Database hosting:** Neon PostgreSQL

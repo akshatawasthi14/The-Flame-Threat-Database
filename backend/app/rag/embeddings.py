@@ -47,7 +47,7 @@ def generate_embedding(model: str, api_key: str, text: str) -> list[float]:
     if not api_key:
         raise EmbeddingError(503, "Incident embeddings need GEMINI_API_KEY.")
 
-    options = types.HttpOptions(timeout=5000, retry_options=types.HttpRetryOptions(attempts=1))
+    options = types.HttpOptions(timeout=30000, retry_options=types.HttpRetryOptions(attempts=2))
     try:
         with genai.Client(api_key=api_key, vertexai=False, http_options=options) as client:
             response = client.models.embed_content(
